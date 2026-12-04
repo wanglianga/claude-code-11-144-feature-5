@@ -6,8 +6,11 @@ import { SessionPanel } from './ui/SessionPanel';
 import { GuideBar } from './ui/GuideBar';
 import { WaitGraph, LockBoard } from './ui/WaitGraph';
 import { TablePanel, TracePanel, LabPanel } from './ui/Panels';
+import { OccLab } from './ui/occ/OccLab';
+import { OccController, useOccState } from './ui/occ/OccController';
 
 type RightTab = 'graph' | 'table' | 'trace' | 'lab';
+type AppMode = 'lock' | 'occ';
 
 const TABS: { key: RightTab; label: string }[] = [
   { key: 'graph', label: '等待图 / 锁' },
@@ -23,10 +26,19 @@ export default function App() {
   }
   const controller = controllerRef.current;
 
+  // OCC 模式使用独立控制器与独立 IndexedDB 库，两者状态互不污染
+  const occControllerRef = useRef<OccController | null>(null);
+  if (occControllerRef.current === null) {
+    occControllerRef.current = new OccController();
+  }
+  const occController = occControllerRef.current;
+
   const [user, setUser] = useState<DemoUser | null>(() => loadAuth());
+  const [mode, setMode] = useState<AppMode>('lock');
   const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [tab, setTab] = useState<RightTab>('graph');
   const state = useLabState(controller);
+  const occState = useOccState(occController);
 
   useEffect(() => {
     void controller.bootstrap();
@@ -57,11 +69,19 @@ export default function App() {
           <span className="brand-icon">🔀</span>
           <div className="brand-text">
             <h1>事务并发实验台</h1>
-            <span className="brand-sub">React + TypeScript 自研事务/锁模拟器 · SVG 等待关系图 · IndexedDB 实验存储</span>
+            <span className="brand-sub">React + TypeScript 自研事务模拟器 · 锁模式（等待图/两阶段锁）与乐观并发模式（版本号/读集校验）独立实现</span>
           </div>
         </div>
         <div className="topbar-right">
-          <span className="exp-name-badge" title="当前实验">{state.name}</span>
+          <div className="mode-switch" role="tablist" aria-label="实验模式切换">
+            <button role="tab" aria-selected={mode === 'lock'} className={`mode-btn ${mode === 'lock' ? 'active' : ''}`} onClick={() => setMode('lock')}>
+              🔒 锁模式（冻结基础）
+            </button>
+            <button role="tab" aria-selected={mode === 'occ'} className={`mode-btn ${mode === 'occ' ? 'active' : ''}`} onClick={() => setMode('occ')}>
+              🛰️ 乐观并发 OCC（新实验）
+            </button>
+          </div>
+          <span className="exp-name-badge" title="当前实验">{mode === 'lock' ? state.name : occState.name}</span>
           <span className={`role-badge role-${user.role === '教师' ? 'teacher' : 'student'}`}>{user.display}</span>
           <button
             className="btn btn-ghost btn-small"
@@ -75,51 +95,55 @@ export default function App() {
         </div>
       </header>
 
-      <div className="workspace">
-        <Sidebar controller={controller} selectedSessionId={selectedSession} onSelectSession={setSelectedSession} />
+      {mode === 'occ' ? (
+        <OccLab controller={occController} />
+      ) : (
+        <div className="workspace">
+          <Sidebar controller={controller} selectedSessionId={selectedSession} onSelectSession={setSelectedSession} />
 
-        <main className="center-column">
-          <GuideBar controller={controller} onSelectSession={setSelectedSession} />
-          {selectedSession ? (
-            <SessionPanel controller={controller} sessionId={selectedSession} />
-          ) : (
-            <div className="panel-empty card">
-              <p>当前实验还没有会话。</p>
-              <p className="muted">可在左侧载入教学场景模板，或新建一个会话并编辑脚本。</p>
-            </div>
-          )}
-        </main>
-
-        <aside className="right-column">
-          <div className="right-tabs" role="tablist">
-            {TABS.map((t) => (
-              <button
-                key={t.key}
-                role="tab"
-                aria-selected={tab === t.key}
-                className={`tab-btn ${tab === t.key ? 'active' : ''}`}
-                onClick={() => setTab(t.key)}
-              >
-                {t.label}
-                {t.key === 'graph' && waitingCount > 0 && <span className="tab-badge tab-badge-wait">{waitingCount}</span>}
-                {t.key === 'trace' && <span className="tab-badge">{state.trajectory.length}</span>}
-                {t.key === 'lab' && abortedCount > 0 && <span className="tab-badge tab-badge-abort">{abortedCount}</span>}
-              </button>
-            ))}
-          </div>
-          <div className="right-content">
-            {tab === 'graph' && (
-              <div className="panel-scroll graph-tab-scroll">
-                <WaitGraph state={state} />
-                <LockBoard state={state} />
+          <main className="center-column">
+            <GuideBar controller={controller} onSelectSession={setSelectedSession} />
+            {selectedSession ? (
+              <SessionPanel controller={controller} sessionId={selectedSession} />
+            ) : (
+              <div className="panel-empty card">
+                <p>当前实验还没有会话。</p>
+                <p className="muted">可在左侧载入教学场景模板，或新建一个会话并编辑脚本。</p>
               </div>
             )}
-            {tab === 'table' && <TablePanel state={state} />}
-            {tab === 'trace' && <TracePanel state={state} />}
-            {tab === 'lab' && <LabPanel controller={controller} />}
-          </div>
-        </aside>
-      </div>
+          </main>
+
+          <aside className="right-column">
+            <div className="right-tabs" role="tablist">
+              {TABS.map((t) => (
+                <button
+                  key={t.key}
+                  role="tab"
+                  aria-selected={tab === t.key}
+                  className={`tab-btn ${tab === t.key ? 'active' : ''}`}
+                  onClick={() => setTab(t.key)}
+                >
+                  {t.label}
+                  {t.key === 'graph' && waitingCount > 0 && <span className="tab-badge tab-badge-wait">{waitingCount}</span>}
+                  {t.key === 'trace' && <span className="tab-badge">{state.trajectory.length}</span>}
+                  {t.key === 'lab' && abortedCount > 0 && <span className="tab-badge tab-badge-abort">{abortedCount}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="right-content">
+              {tab === 'graph' && (
+                <div className="panel-scroll graph-tab-scroll">
+                  <WaitGraph state={state} />
+                  <LockBoard state={state} />
+                </div>
+              )}
+              {tab === 'table' && <TablePanel state={state} />}
+              {tab === 'trace' && <TracePanel state={state} />}
+              {tab === 'lab' && <LabPanel controller={controller} />}
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }
